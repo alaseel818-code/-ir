@@ -10,27 +10,254 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Organize flat files into src folders
+        run: |
+          mkdir -p src/components src/data src/types src/utils
+          for f in App.tsx main.tsx index.css; do
+            if [ -f "$f" ]; then mv "$f" src/; fi
+          done
+          for f in ButtonCommandEditor.tsx ButtonIcon.tsx FanVisualizer.tsx FrequencyTuner.tsx IRDBBrowser.tsx NecCommandScanner.tsx ProfileManager.tsx RemoteHandset.tsx; do
+            if [ -f "$f" ]; then mv "$f" src/components/; fi
+          done
+          for f in irdb.ts presets.ts; do
+            if [ -f "$f" ]; then mv "$f" src/data/; fi
+          done
+          if [ -f remote.ts ]; then mv remote.ts src/types/; fi
+          for f in irEngine.ts irFileParser.ts; do
+            if [ -f "$f" ]; then mv "$f" src/utils/; fi
+          done
+
+      - name: Generate Android project structure
+        run: |
+          mkdir -p android/app/src/main/java/com/fanir/remote
+          mkdir -p android/app/src/main/res/values
+          mkdir -p android/app/src/main/assets/dist
+
+          cat << 'EOF' > android/settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FanIRRemote"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > android/build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > android/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > android/app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.fanir.remote"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.fanir.remote"
+                  minSdk = 24
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.webkit:webkit:1.12.1")
+          }
+          EOF
+
+          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.TRANSMIT_IR" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.consumerir" android:required="false" />
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">تحكم المروحة IR</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/java/com/fanir/remote/MainActivity.kt
+          package com.fanir.remote
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.hardware.ConsumerIrManager
+          import android.os.Bundle
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import androidx.activity.OnBackPressedCallback
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.webkit.WebViewAssetLoader
+          import org.json.JSONArray
+
+          class AndroidIRBridge(context: Context) {
+              private val irManager =
+                  context.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+
+              @JavascriptInterface
+              fun hasIrEmitter(): Boolean {
+                  return irManager?.hasIrEmitter() == true
+              }
+
+              @JavascriptInterface
+              fun getCarrierFrequencies(): String {
+                  val ranges = irManager?.carrierFrequencies ?: return ""
+                  return ranges.joinToString(", ") {
+                      "${it.minFrequency / 1000}-${it.maxFrequency / 1000} kHz"
+                  }
+              }
+
+              @JavascriptInterface
+              fun transmit(freqHz: Int, pulsesJson: String) {
+                  val manager = irManager ?: return
+                  if (!manager.hasIrEmitter()) return
+                  val arr = JSONArray(pulsesJson)
+                  if (arr.length() == 0) return
+                  val pattern = IntArray(arr.length()) { i -> arr.getInt(i) }
+                  manager.transmit(freqHz, pattern)
+              }
+          }
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var webView: WebView
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val assetLoader = WebViewAssetLoader.Builder()
+                      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                      .build()
+
+                  webView = WebView(this).apply {
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      settings.databaseEnabled = true
+                      webViewClient = object : WebViewClient() {
+                          override fun shouldInterceptRequest(
+                              view: WebView,
+                              request: WebResourceRequest
+                          ): WebResourceResponse? {
+                              return assetLoader.shouldInterceptRequest(request.url)
+                          }
+                      }
+                      addJavascriptInterface(AndroidIRBridge(this@MainActivity), "AndroidIR")
+                      loadUrl("https://appassets.androidplatform.net/assets/dist/index.html")
+                  }
+                  setContentView(webView)
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (webView.canGoBack()) {
+                              webView.goBack()
+                          } else {
+                              isEnabled = false
+                              onBackPressedDispatcher.onBackPressed()
+                          }
+                      }
+                  })
+              }
+          }
+          EOF
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - run: npm install --legacy-peer-deps
-      - run: npm run build
-      - run: |
+          node-version: "22"
+
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Copy dist into Android assets
+        run: |
           rm -rf android/app/src/main/assets/dist
           mkdir -p android/app/src/main/assets/dist
           cp -r dist/* android/app/src/main/assets/dist/
-      - uses: actions/setup-java@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: gradle -p android assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+
+      - name: Build Debug APK
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
         with:
           name: fan-ir-remote-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
