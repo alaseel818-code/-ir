@@ -243,15 +243,24 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "1
+          java-version: "17"
+
       - name: Setup Android SDK
-      run: |
-       ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-       echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
-       echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
-       SDKMANAGER=$(find "$ANDROID_SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)
-       yes 2>/dev/null | "$SDKMANAGER" --licenses > /dev/null || true
-       "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$ANDROID_SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          yes 2>/dev/null | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build Debug APK
+        run: gradle -p android assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
